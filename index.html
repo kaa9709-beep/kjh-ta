@@ -983,13 +983,13 @@ function drawDoc(box, doc, edit) {
   box.querySelectorAll('textarea.doc-p').forEach(grow);
   // 파일을 끌어다 놓으면 놓은 줄 바로 아래에 올림 (빈 곳이면 맨 끝 빈 글 칸 앞)
   box.ondragover = !edit ? null : function (e) {
-    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); insMark(box, dropAt(box, doc, e.clientY)); }
+    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); insMark(box, dropAt(box, docEnd(doc), e.clientY)); }
     else if (hasFiles(e)) { e.preventDefault(); box.classList.add('drop'); }
   };
   box.ondragleave = !edit ? null : function (e) { if (!box.contains(e.relatedTarget)) { box.classList.remove('drop'); insMark(); } };
   box.ondrop = !edit ? null : function (e) {
     box.classList.remove('drop');
-    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); return docReorder(doc, DRAG.file, dropAt(box, doc, e.clientY)); }
+    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); return docReorder(doc, DRAG.file, dropAt(box, docEnd(doc), e.clientY)); }
     if (!hasFiles(e) || !e.dataTransfer.files.length) return;
     e.preventDefault(); e.stopPropagation();
     var b = blocksOf(doc), el = e.target.closest && e.target.closest('[data-i]');
@@ -1010,7 +1010,7 @@ function dragStart(e, doc, b) {
   if (doc['종류'] === '페이지') setTimeout(function () { if (DRAG) movePanel(DRAG.doc); }, 0);   // 끌기 시작과 동시에 화면을 바꾸면 크롬이 끌기를 취소함
 }
 function dragEnd() {
-  DRAG = null;
+  DRAG = null; PGDRAG = '';
   var p = $('mvPanel'); if (p) p.remove();
   document.querySelectorAll('.drop-on').forEach(function (x) { x.classList.remove('drop-on'); });
   insMark();
@@ -1070,8 +1070,10 @@ function fileMenu(e, doc, b, el) {
   ]);
 }
 function pageMenu(e, id) {
-  var doc = byId(D['문서'], id);
+  var doc = byId(D['문서'], id), sub = doc['상위'] && doc['상위'] === PG ? subPages(PG) : [], at = sub.indexOf(doc);
   openMenu(e, [
+    at > 0 && ['⬆️ 위로', function () { movePage(id, at - 1); }],
+    at >= 0 && at < sub.length - 1 && ['⬇️ 아래로', function () { movePage(id, at + 2); }],
     ['📄 열기', function () { openPage(id); }],
     ['✏️ 이름 바꾸기', function () {
       ask('페이지 이름 바꾸기', doc['제목'], '예: 채점 기준표').then(function (t) {
@@ -1097,6 +1099,34 @@ function renameFile(doc, b) {
     }).catch(function (e) { toast(e.message); });
   });
 }
+// ----- 페이지 안의 페이지 순서: 끌거나 메뉴의 위로·아래로 -----
+var PGDRAG = '';   // 끄는 중인 안쪽 페이지 id
+// 정한 순서대로, 아직 순서가 없는 새 페이지는 맨 뒤 (그 안에서는 최근에 고친 것 먼저)
+function subPages(id) {
+  return D['문서'].filter(function (d) { return d['종류'] === '페이지' && d['상위'] === id; }).sort(function (a, b) {
+    return (Number(a['순서']) || 1e9) - (Number(b['순서']) || 1e9) || (b['고친시각'] || '').localeCompare(a['고친시각'] || '');
+  });
+}
+function movePage(id, at) {
+  var parent = byId(D['문서'], id)['상위'], sub = subPages(parent), j = sub.findIndex(function (d) { return d.id === id; });
+  if (at > j) at--;
+  if (at === j || at < 0 || at >= sub.length) return;
+  sub.splice(at, 0, sub.splice(j, 1)[0]);
+  sub.forEach(function (d, i) { d['순서'] = String(i + 1); });
+  renderPages(); save('orderPages', parent, sub.map(function (d) { return d.id; }));
+}
+function pageDrag(box) {
+  var rows = box.querySelectorAll('.pg-item');
+  if (rows.length < 2) return;
+  rows.forEach(function (el, i) {
+    el.dataset.i = i; el.draggable = true; el.title = '끌어서 순서를 바꿔요';
+    el.insertAdjacentHTML('afterbegin', '<span class="grip" aria-hidden="true">⋮⋮</span>');
+    el.ondragstart = function (e) { PGDRAG = el.dataset.pg; e.dataTransfer.setData('application/x-ta-page', PGDRAG); e.dataTransfer.effectAllowed = 'move'; };
+  });
+  box.ondragover = function (e) { if (PGDRAG) { e.preventDefault(); insMark(box, dropAt(box, rows.length, e.clientY)); } };
+  box.ondragleave = function (e) { if (!box.contains(e.relatedTarget)) insMark(); };
+  box.ondrop = function (e) { if (PGDRAG) { e.preventDefault(); movePage(PGDRAG, dropAt(box, rows.length, e.clientY)); } };
+}
 function dropPage(e) {   // 지금 마우스 아래의 다른 페이지 (목록 줄·위쪽 경로·오른쪽 목록)
   var el = DRAG && e.target.closest && e.target.closest('[data-pg]'), from = DRAG && byId(D['문서'], DRAG.doc);
   return el && from && from['종류'] === '페이지' && el.dataset.pg !== DRAG.doc ? el : null;
@@ -1113,11 +1143,12 @@ window.addEventListener('drop', function (e) {
   dragEnd();
 });
 window.addEventListener('dragend', dragEnd);
-window.addEventListener('mousemove', function () { if (DRAG) dragEnd(); });   // 끄는 중 화면이 다시 그려지면 dragend가 안 옴
+window.addEventListener('mousemove', function () { if (DRAG || PGDRAG) dragEnd(); });   // 끄는 중 화면이 다시 그려지면 dragend가 안 옴
 function fileAt(doc, id) { return blocksOf(doc).findIndex(function (b) { return b.t === 'file' && b.id === id; }); }
-// 마우스 높이 y에 놓으면 들어갈 자리: 가운데가 y보다 아래인 첫 줄의 앞 (줄 사이 틈도 됨). 맨 끝 빈 글 칸보다 뒤로는 안 감
-function dropAt(box, doc, y) {
-  var b = blocksOf(doc), last = b[b.length - 1], end = b.length - (last && last.t === 'p' && !last.text.trim() ? 1 : 0);
+// 문서에서 파일이 갈 수 있는 맨 끝 (끝의 빈 글 칸 앞)
+function docEnd(doc) { var b = blocksOf(doc), last = b[b.length - 1]; return b.length - (last && last.t === 'p' && !last.text.trim() ? 1 : 0); }
+// 마우스 높이 y에 놓으면 들어갈 자리: 가운데가 y보다 아래인 첫 줄의 앞 (줄 사이 틈도 됨), 없으면 end
+function dropAt(box, end, y) {
   var el = [].find.call(box.querySelectorAll('[data-i]'), function (x) { var r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
   return el ? Math.min(+el.dataset.i, end) : end;
 }
@@ -1442,17 +1473,18 @@ function renderPages() {
   // 위치: 📄 페이지 › 대분류 › 중분류 (누르면 그 페이지로)
   var path = [], up = byId(pages, doc['상위']);
   while (up && path.length < 20) { path.unshift(up); up = byId(pages, up['상위']); }
-  var sub = kids(doc.id);
+  var sub = subPages(doc.id);
   $('pgView').innerHTML = '<div class="card"><div class="row"><div class="crumb" style="flex:1"><button onclick="openPage(\'\')">📄 페이지</button>' +
       path.map(function (d) { return ' › <button data-pg="' + d.id + '" onclick="openPage(\'' + d.id + '\')">' + esc(d['제목'] || '제목 없음') + '</button>'; }).join('') + '</div>' +
     (canEdit(doc['작성자']) ? '<button class="x" onclick="delPage(\'' + doc.id + '\')">✕ 페이지 지우기</button>' : '') + '</div>' +
     '<input class="pg-title" id="pgTitle" maxlength="100" placeholder="제목 없음">' +
     '<div class="hint" style="margin:0 2px 8px">만든 사람 ' + esc(nameOf(doc['작성자'])) + '</div>' +
-    '<div class="pg-sec" style="margin-bottom:10px">' + sub.map(pageLine).join('') +
+    '<div class="pg-sec" style="margin-bottom:10px"><div id="pgSubs">' + sub.map(pageLine).join('') + '</div>' +
       '<button class="small" onclick="newPage(\'' + doc.id + '\')">+ 이 페이지 안에 새 페이지</button></div>' +
     '<div id="pgDoc"></div></div>';
   $('pgTitle').value = doc['제목'] || '';
   $('pgTitle').oninput = function () { doc['제목'] = this.value; docChanged(doc); };
+  pageDrag($('pgSubs'));
   drawDoc($('pgDoc'), doc, true);
 }
 function openPage(id) { flushDocs(); PG = id; renderPages(); window.scrollTo(0, 0); }

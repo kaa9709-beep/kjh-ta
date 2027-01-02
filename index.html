@@ -96,6 +96,10 @@
   .doc-tools { display:flex; gap:4px; flex-wrap:wrap; margin-top:4px; }
   .doc-f { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 10px; background:var(--sky); border-radius:8px; font-size:14px; }
   .doc-f[draggable=true] { cursor:grab; }
+  .grip { color:var(--sub); letter-spacing:-2px; }
+  /* 파일 순서를 바꿀 때 들어갈 자리를 보여 주는 줄 */
+  .ins-top { box-shadow:0 -4px 0 var(--teal); }
+  .ins-bot { box-shadow:0 4px 0 var(--teal); }
   /* 파일을 끄는 동안 오른쪽에 뜨는 페이지 목록 */
   #mvPanel { position:fixed; top:70px; right:12px; bottom:12px; width:min(300px, 60vw); overflow-y:auto; z-index:50; background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 6px 18px rgba(20,33,61,.2); padding:12px; }
   #mvPanel button { display:block; width:100%; text-align:left; font:inherit; color:var(--ink); border:0; background:none; cursor:pointer; padding:10px; border-radius:8px; word-break:break-word; }
@@ -978,11 +982,14 @@ function drawDoc(box, doc, edit) {
   if (edit) { var st = document.createElement('div'); st.className = 'doc-status'; box.appendChild(st); docStatus(doc); }
   box.querySelectorAll('textarea.doc-p').forEach(grow);
   // 파일을 끌어다 놓으면 놓은 줄 바로 아래에 올림 (빈 곳이면 맨 끝 빈 글 칸 앞)
-  box.ondragover = !edit ? null : function (e) { if (hasFiles(e) || (DRAG && DRAG.doc === doc.id)) { e.preventDefault(); box.classList.add('drop'); } };
-  box.ondragleave = !edit ? null : function (e) { if (!box.contains(e.relatedTarget)) box.classList.remove('drop'); };
+  box.ondragover = !edit ? null : function (e) {
+    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); insMark(box, dropAt(box, doc, e.clientY)); }
+    else if (hasFiles(e)) { e.preventDefault(); box.classList.add('drop'); }
+  };
+  box.ondragleave = !edit ? null : function (e) { if (!box.contains(e.relatedTarget)) { box.classList.remove('drop'); insMark(); } };
   box.ondrop = !edit ? null : function (e) {
     box.classList.remove('drop');
-    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); return docReorder(doc, DRAG.file, e); }
+    if (DRAG && DRAG.doc === doc.id) { e.preventDefault(); return docReorder(doc, DRAG.file, dropAt(box, doc, e.clientY)); }
     if (!hasFiles(e) || !e.dataTransfer.files.length) return;
     e.preventDefault(); e.stopPropagation();
     var b = blocksOf(doc), el = e.target.closest && e.target.closest('[data-i]');
@@ -1006,6 +1013,7 @@ function dragEnd() {
   DRAG = null;
   var p = $('mvPanel'); if (p) p.remove();
   document.querySelectorAll('.drop-on').forEach(function (x) { x.classList.remove('drop-on'); });
+  insMark();
 }
 // 옮길 페이지 목록. pick(페이지 id)을 주면 눌러서 고르기 (메뉴에서 열 때), 없으면 끌어다 놓기용
 function movePanel(docId, pick) {
@@ -1107,10 +1115,22 @@ window.addEventListener('drop', function (e) {
 window.addEventListener('dragend', dragEnd);
 window.addEventListener('mousemove', function () { if (DRAG) dragEnd(); });   // 끄는 중 화면이 다시 그려지면 dragend가 안 옴
 function fileAt(doc, id) { return blocksOf(doc).findIndex(function (b) { return b.t === 'file' && b.id === id; }); }
-function docReorder(doc, id, e) {
-  var b = blocksOf(doc), j = fileAt(doc, id), el = e.target.closest && e.target.closest('[data-i]'), at = b.length;
+// 마우스 높이 y에 놓으면 들어갈 자리: 가운데가 y보다 아래인 첫 줄의 앞 (줄 사이 틈도 됨). 맨 끝 빈 글 칸보다 뒤로는 안 감
+function dropAt(box, doc, y) {
+  var b = blocksOf(doc), last = b[b.length - 1], end = b.length - (last && last.t === 'p' && !last.text.trim() ? 1 : 0);
+  var el = [].find.call(box.querySelectorAll('[data-i]'), function (x) { var r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  return el ? Math.min(+el.dataset.i, end) : end;
+}
+// at 자리에 청록색 줄 표시 (box가 없으면 지우기만)
+function insMark(box, at) {
+  document.querySelectorAll('.ins-top, .ins-bot').forEach(function (x) { x.classList.remove('ins-top', 'ins-bot'); });
+  if (!box) return;
+  var el = box.querySelector('[data-i="' + at + '"]'), prev = box.querySelector('[data-i="' + (at - 1) + '"]');
+  if (el) el.classList.add('ins-top'); else if (prev) prev.classList.add('ins-bot');
+}
+function docReorder(doc, id, at) {
+  var b = blocksOf(doc), j = fileAt(doc, id);
   if (j < 0) return;
-  if (el) { var r = el.getBoundingClientRect(); at = +el.dataset.i + (e.clientY > r.top + r.height / 2 ? 1 : 0); }   // 줄의 위쪽 절반이면 앞, 아래쪽이면 뒤
   if (at > j) at--;
   if (at === j) return;
   b.splice(at, 0, b.splice(j, 1)[0]);
@@ -1185,7 +1205,7 @@ function blockEl(doc, b, i, edit) {
     el = document.createElement('div'); el.className = 'doc-f'; el.dataset.i = i;
     if (b.up || b.mv) { el.textContent = '⏳ ' + b.name + (b.up ? ' 올리는 중…' : ' 옮기는 중…'); return el; }
     var kb = Number(b.size) / 1024, size = kb > 1024 ? (kb / 1024).toFixed(1) + 'MB' : Math.ceil(kb) + 'KB';
-    el.innerHTML = '📎 <span style="flex:1;min-width:120px;word-break:break-all">' + esc(b.name) + ' <span class="hint">' + size + '</span></span>' +
+    el.innerHTML = (edit ? '<span class="grip" aria-hidden="true">⋮⋮</span>' : '') + '📎 <span style="flex:1;min-width:120px;word-break:break-all">' + esc(b.name) + ' <span class="hint">' + size + '</span></span>' +
       '<a href="https://drive.google.com/file/d/' + encodeURIComponent(b.id) + '/view" target="_blank">열기</a>' +
       '<a href="https://drive.google.com/uc?export=download&id=' + encodeURIComponent(b.id) + '">내려받기</a>' +
       (edit ? '<button class="dots" title="메뉴" aria-label="파일 메뉴">⋯</button><button class="x" title="빼기" aria-label="빼기">✕</button>' : '');
